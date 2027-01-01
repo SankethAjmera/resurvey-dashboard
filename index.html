@@ -331,6 +331,7 @@ b.rs-click { text-decoration: underline dotted var(--rs-accent); text-underline-
 .rs-gt-v { font-size: 11px; fill: #FFFFFF; font-weight: 600; pointer-events: none; }
 /* Finish date (and 2 x rovers) written after the bar, on the white background */
 .rs-gantt text.rs-gt-v.rs-gt-out { fill: #121417; }
+.rs-gantt text.rs-gt-today { fill: #121417; font-weight: 700; }
 .rs-gt-tgt { font-size: 11.5px; font-weight: 600; fill: #E4533A; }
 .rs-over { color: #C2412B; font-weight: 600; }
 
@@ -1659,9 +1660,19 @@ dash.draw('tg-pace', (el) => {
     const s = dash.data('roadmap'); if (s.status === 'loading') return;
     el.classList.remove('dash-skeleton'); el.replaceChildren();
     const r = rm(); if (!r || !r.length) return;
-    const days = rsWorkDates(true, 800);
-    const T31 = days.filter((d) => d <= '2026-12-31').length, T15 = days.filter((d) => d <= '2027-01-15').length;
-    const maxI = Math.max(T15, d3.max(r, (x) => x.end_i) + 1);
+    // The time axis starts on 31-12-2026 and marks today; the projection starts on the next working day
+    const ahead = rsWorkDates(true, 800);
+    const now = new Date(), todayIso = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())).toISOString().slice(0, 10);
+    const lead = [], hol = new Set([...window.RS_HOLIDAYS, '2027-01-26']);
+    for (let t = Date.UTC(2026, 11, 31); ; t += 86400000) {
+      const iso = new Date(t).toISOString().slice(0, 10);
+      if (iso > todayIso) break;
+      const dt = new Date(t), wd = dt.getUTCDay(), dd = dt.getUTCDate();
+      if (iso === todayIso || !(wd === 0 || (wd === 6 && dd >= 8 && dd <= 14) || hol.has(iso))) lead.push(iso);
+    }
+    const off = lead.length, days = lead.concat(ahead), TT = Math.max(0, lead.indexOf(todayIso));
+    const T15 = days.filter((d) => d <= '2027-01-15').length;
+    const maxI = Math.max(T15, off + d3.max(r, (x) => x.end_i) + 1);
     // Mandal name on its first village row, its total acres left on the row below (an empty row is added where a mandal has one village)
     const fa = d3.format(',.0f');
     const mandalLeft = d3.rollup(r, (v) => d3.sum(v, (x) => x.acres_left), (x) => x.mandal);
@@ -1673,12 +1684,13 @@ dash.draw('tg-pace', (el) => {
     const W = el.clientWidth || 900, narrow = W < 600, lh = 22, m = {l: narrow ? 140 : 250, r: 16, t: 26, b: 8}, H = m.t + rows.length * lh + m.b;
     const x = d3.scaleLinear().domain([0, maxI]).range([m.l, W - m.r]);
     const svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('height', H).attr('role', 'img').attr('aria-label', `Projected field survey for each village at ${rsPace()} acres a working day`);
-    // The time axis runs to 15-01-2027, the end date; its last tick is labelled 15-01
+    // The time axis runs from 31-12-2026 to 15-01-2027 or the last finish, whichever is later; 15-01 is labelled
     const step = Math.max(1, Math.ceil(maxI / Math.floor((W - m.l) / 80)));
-    const ticks = d3.range(0, maxI + 1, step).filter((d) => d === maxI || x(maxI) - x(d) > 44);
+    const ticks = d3.range(0, maxI + 1, step).filter((d) => d === maxI || x(maxI) - x(d) > 44).filter((d) => d === 0 || d === maxI || Math.abs(x(d) - (x(TT) + x(TT + 1)) / 2) > 60);
     if (!ticks.includes(maxI)) ticks.push(maxI);
     svg.append('g').selectAll('line').data(ticks).join('line').attr('x1', (d) => x(d)).attr('x2', (d) => x(d)).attr('y1', m.t - 4).attr('y2', H - m.b).style('stroke', '#EEF1F1');
     svg.append('g').selectAll('text').data(ticks).join('text').attr('x', (d) => x(d)).attr('y', 14).attr('text-anchor', (d) => (d === maxI ? 'end' : 'middle')).attr('class', 'rs-gt-tick').text((d) => (d === T15 ? '15-01' : days[d] ? fd(days[d]).slice(0, 5) : ''));
+    svg.append('text').attr('x', (x(TT) + x(TT + 1)) / 2).attr('y', 14).attr('text-anchor', TT === 0 ? 'start' : 'middle').attr('class', 'rs-gt-tick rs-gt-today').text(`Today ${fd(todayIso).slice(0, 5)}`);
     rows.forEach((row, i) => {
       const y = m.t + i * lh;
       if (row.first) {
@@ -1691,16 +1703,18 @@ dash.draw('tg-pace', (el) => {
       svg.append('text').attr('x', m.l - 8).attr('y', y + lh / 2).attr('dy', '0.35em').attr('text-anchor', 'end').attr('class', 'rs-gt-team').text(`${v.village} · ${fa(v.acres_left)} ac`);
       const grp = svg.append('g').attr('class', 'rs-clickable').style('cursor', 'pointer').on('click', (ev) => { ev.stopPropagation(); window.RS.open(`village:${v.sno}`, ev); });
       grp.append('title').text(`${v.village}, ${v.mandal}: ${fa(v.acres_left)} acres left${v.rovers > 1 ? `, 2 rovers at ${v.pace * 2} acres a day` : ''}, ${v.field_days} working days, ${fd(v.start)} to ${fd(v.end)}`);
-      grp.append('rect').attr('x', x(v.start_i)).attr('y', y + 3).attr('width', Math.max(2, x(v.end_i + 1) - x(v.start_i) - 1)).attr('height', lh - 6).attr('rx', 4).style('fill', v.under_way ? '#F5B26B' : '#EF7D3A');
+      grp.append('rect').attr('x', x(off + v.start_i)).attr('y', y + 3).attr('width', Math.max(2, x(off + v.end_i + 1) - x(off + v.start_i) - 1)).attr('height', lh - 6).attr('rx', 4).style('fill', v.under_way ? '#F5B26B' : '#EF7D3A');
       // Villages with 2 rovers say so at the end of the bar
       if (v.rovers > 1) {
-        const tw = 70, lx = x(v.end_i + 1) + 4, out = lx + tw < W;
-        grp.append('text').attr('x', out ? lx : x(v.end_i + 1) - 4).attr('text-anchor', out ? 'start' : 'end').attr('y', y + lh / 2).attr('dy', '0.35em').attr('class', out ? 'rs-gt-v rs-gt-out' : 'rs-gt-v').text('2 x rovers');
+        const tw = 70, lx = x(off + v.end_i + 1) + 4, out = lx + tw < W;
+        grp.append('text').attr('x', out ? lx : x(off + v.end_i + 1) - 4).attr('text-anchor', out ? 'start' : 'end').attr('y', y + lh / 2).attr('dy', '0.35em').attr('class', out ? 'rs-gt-v rs-gt-out' : 'rs-gt-v').text('2 x rovers');
       }
     });
-    for (const [T, lab] of [[T31, '31-12-2026'], [T15, '15-01-2027']]) {
-      svg.append('line').attr('x1', x(T)).attr('x2', x(T)).attr('y1', m.t - 6).attr('y2', H - m.b).style('stroke', '#E4533A').style('stroke-width', 2).style('stroke-dasharray', '4 3');
-    }
+    // 15-01-2027, the extended target, as a dashed red line
+    svg.append('line').attr('x1', x(T15)).attr('x2', x(T15)).attr('y1', m.t - 6).attr('y2', H - m.b).style('stroke', '#E4533A').style('stroke-width', 2).style('stroke-dasharray', '4 3');
+    // Today, as a solid dark line through today's slot
+    const xt = (x(TT) + x(TT + 1)) / 2;
+    svg.append('line').attr('x1', xt).attr('x2', xt).attr('y1', m.t - 6).attr('y2', H - m.b).style('stroke', '#121417').style('stroke-width', 2);
   });
   dash.draw('rm-body', (tb) => {
     tb.replaceChildren(); const r = rm(); if (!r) return;
